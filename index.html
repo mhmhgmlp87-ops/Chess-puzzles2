@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>منصة الشطرنج التفاعلية للألغاز</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Vue 3 -->
+  <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+  <!-- Chess.js للقواعد -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
+  <!-- GunDB للربط اللحظي -->
+  <script src="https://cdn.jsdelivr.net/npm/gun/gun.js"></script>
+  
+  <style>
+    body { background-color: #0f172a; color: #f8fafc; font-family: sans-serif; padding: 8px; margin: 0; }
+    .chessboard-container {
+      display: flex; flex-direction: column; width: 100%; max-width: 360px;
+      border: 4px solid #0f172a; border-radius: 8px; overflow: hidden; background-color: #0f172a;
+    }
+    .chess-row { display: flex; width: 100%; height: 12.5%; }
+    .square { 
+      flex: 1; aspect-ratio: 1; display: flex; align-items: center; justify-content: center; 
+      font-size: 2.3rem; cursor: pointer; user-select: none; position: relative; box-sizing: border-box;
+    }
+    .light { background-color: #ebecd0; }
+    .dark { background-color: #739552; }
+    .selected { background-color: #bbc937 !important; }
+    .highlight::after { content: ''; position: absolute; width: 14px; height: 14px; background-color: rgba(0, 0, 0, 0.2); border-radius: 50%; }
+    .piece-w { color: #ffffff; text-shadow: 0 2px 4px rgba(0,0,0,0.8); cursor: grab; }
+    .piece-b { color: #1e293b; text-shadow: 0 1px 2px rgba(255,255,255,0.4); cursor: grab; }
+  </style>
+</head>
+<body>
+
+<div id="app" class="max-w-md mx-auto space-y-3 pb-10">
+
+  <!-- شاشة تسجيل الدخول -->
+  <div v-if="!isLoggedIn" class="bg-slate-800 p-6 rounded-2xl border border-slate-700 shadow-2xl mt-10 text-center space-y-4">
+    <h2 class="text-2xl font-bold text-emerald-400">♟️ انضم لغرفة الشطرنج</h2>
+    <p class="text-xs text-slate-400">أدخل اسمك ورقم الغرفة للدخول والتزامن المباشر</p>
+    
+    <input v-model="tempName" type="text" placeholder="اكتب اسمك هنا..." class="w-full bg-slate-900 border border-slate-700 p-3 rounded-lg text-white text-center font-bold outline-none focus:border-emerald-500">
+    <input v-model="roomId" type="text" placeholder="رقم الغرفة (مثال: room-123)" class="w-full bg-slate-900 border border-slate-700 p-2.5 rounded-lg text-slate-300 text-center text-xs font-mono outline-none focus:border-emerald-500">
+    
+    <div class="flex gap-2 pt-2">
+      <button @click="loginAs('Player')" class="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white py-3 rounded-lg font-bold text-sm">دخول كلاعب ♟️</button>
+      <button @click="loginAs('Leader')" class="bg-amber-600 hover:bg-amber-500 text-white px-4 py-3 rounded-lg font-bold text-sm">دخول كقائد 👑</button>
+    </div>
+  </div>
+
+  <!-- الواجهة الرئيسية -->
+  <div v-else class="space-y-3">
+    <div class="bg-slate-800 p-3 rounded-xl border border-slate-700 flex justify-between items-center text-xs">
+      <div>
+        <span>المستخدم: <strong class="text-emerald-400">{{ user.name }}</strong></span>
+        <div class="text-[10px] text-slate-400 mt-0.5">رقم الغرفة: <span class="font-mono text-amber-400">{{ roomId }}</span></div>
+      </div>
+      <div class="flex items-center gap-2">
+        <button @click="shareRoom" class="bg-emerald-600 hover:bg-emerald-500 text-white px-2.5 py-1.5 rounded font-bold text-[10px]">💬 دعوة بـ WhatsApp</button>
+        <span class="px-2 py-1 rounded font-bold" :class="user.role === 'Leader' ? 'bg-amber-500/20 text-amber-400' : 'bg-blue-500/20 text-blue-400'">
+          {{ user.role === 'Leader' ? '👑 قائد' : '👤 لاعب' }}
+        </span>
+      </div>
+    </div>
+
+    <!-- لوحة تحكم القائد -->
+    <div v-if="user.role === 'Leader'" class="bg-slate-800 p-4 rounded-xl border border-amber-500/30 space-y-2.5">
+      <h3 class="text-sm font-bold text-amber-400">👑 لوحة التحكم باللغز</h3>
+      <textarea v-model="pgnInput" rows="2" placeholder="أدخل FEN..." class="w-full bg-slate-900 p-2 text-xs rounded border border-slate-700 font-mono text-white"></textarea>
+      
+      <div class="flex items-center justify-between text-xs bg-slate-900 p-2 rounded border border-slate-700">
+        <span>دور البدء الفوري:</span>
+        <select v-model="startingTurn" @change="loadPuzzle" class="bg-slate-800 text-emerald-400 font-bold p-1 rounded outline-none border border-slate-700">
+          <option value="w">⚪ الأبيض يلعب أولاً</option>
+          <option value="b">⚫ الأسود يلعب أولاً</option>
+        </select>
+      </div>
+
+      <button @click="loadPuzzle" class="w-full bg-amber-600 hover:bg-amber-500 text-white text-xs py-2 rounded font-bold">تحميل FEN على الرقعة</button>
+      
+      <div class="grid grid-cols-2 gap-2">
+        <button @click="nextInQueue" class="bg-blue-600 text-white py-2 rounded font-bold text-xs">🎯 إعطاء الدور للأول</button>
+        <button @click="flipBoard" class="bg-slate-700 text-white py-2 rounded font-bold text-xs">🔄 قلب الرقعة</button>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2 pt-1">
+        <button @click="evaluate(true)" class="bg-emerald-600 text-white py-2 rounded font-bold text-xs">✅ إجابة صحيحة</button>
+        <button @click="evaluate(false)" class="bg-rose-600 text-white py-2 rounded font-bold text-xs">❌ إجابة خاطئة</button>
+      </div>
+    </div>
+
+    <!-- زر اللاعب لطلب التحكم -->
+    <div v-else class="bg-slate-800 p-3 rounded-xl border border-slate-700">
+      <button @click="requestTurn" :disabled="inQueue || activeControllerId === user.id" class="w-full bg-emerald-600 disabled:bg-slate-700 text-white py-2.5 rounded-lg font-bold text-xs">
+        {{ activeControllerId === user.id ? 'التحكم معك الآن 🎮' : (inQueue ? 'أنت في الانتظار...' : '✋ طلب التحكم لحل اللغز') }}
+      </button>
+    </div>
+
+    <!-- رقعة الشطرنج -->
+    <div class="bg-slate-800 p-3 rounded-xl border border-slate-700 flex flex-col items-center">
+      <div class="w-full max-w-[360px] flex justify-between items-center mb-2 px-1 text-xs text-slate-300">
+        <span>الدور: <strong :class="game && game.turn() === 'w' ? 'text-white' : 'text-amber-400'">{{ game && game.turn() === 'w' ? '⚪ الأبيض' : '⚫ الأسود' }}</strong></span>
+        <span>المتحكم: <strong class="text-emerald-400">{{ activeControllerName }}</strong></span>
+      </div>
+
+      <div class="chessboard-container shadow-2xl">
+        <div v-for="(row, rowIndex) in displayedRows" :key="rowIndex" class="chess-row">
+          <div v-for="(col, colIndex) in displayedCols" :key="colIndex" 
+               @click="handleSquareClick(row, col)"
+               class="square"
+               :class="[
+                 (row + col) % 2 === 0 ? 'light' : 'dark',
+                 selectedSquare && selectedSquare.row === row && selectedSquare.col === col ? 'selected' : '',
+                 isPossibleMove(row, col) ? 'highlight' : ''
+               ]">
+            <span :class="getPieceClass(boardMatrix[row] && boardMatrix[row][col])">
+              {{ getPieceSymbol(boardMatrix[row] && boardMatrix[row][col]) }}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div class="flex gap-2 w-full max-w-[360px] mt-3">
+        <button @click="flipBoard" class="flex-1 bg-slate-700 text-slate-200 py-2 rounded text-xs font-bold">🔄 قلب الرقعة</button>
+        <button @click="resetBoard" class="flex-1 bg-slate-700 text-slate-200 py-2 rounded text-xs font-bold">↩️ إعادة من البداية</button>
+      </div>
+    </div>
+
+    <!-- قائمة المنتظرين -->
+    <div class="bg-slate-800 p-3 rounded-xl border border-slate-700 space-y-1.5 text-xs">
+      <div>قائمة المنتظرين ({{ queue.length }}):</div>
+      <ul class="space-y-1 max-h-24 overflow-y-auto">
+        <li v-for="(p, i) in queue" :key="p.id" class="bg-slate-900 p-2 rounded flex justify-between text-slate-300">
+          <span>{{ i+1 }}. {{ p.name }}</span>
+        </li>
+        <li v-if="queue.length === 0" class="text-slate-500 py-1">لا يوجد أحد في الانتظار</li>
+      </ul>
+    </div>
+
+    <!-- تنبيهات -->
+    <div v-if="msg" class="p-3 rounded text-center text-xs font-bold" :class="msgType === 'success' ? 'bg-emerald-500/20 text-emerald-300' : 'bg-rose-500/20 text-rose-300'">
+      {{ msg }}
+    </div>
+  </div>
+
+</div>
+
+<script>
+  const { createApp } = Vue;
+
+  createApp({
+    data() {
+      return {
+        isLoggedIn: false,
+        tempName: '',
+        roomId: 'room-123',
+        user: { id: null, name: '', role: 'Player' },
+        game: null,
+        boardMatrix: [],
+        pgnInput: 'r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4',
+        startingTurn: 'w',
+        initialFen: '',
+        activeControllerId: 'leader-id',
+        queue: [],
+        selectedSquare: null,
+        possibleMoves: [],
+        isFlipped: false,
+        msg: '',
+        msgType: 'success',
+        gun: null,
+        roomNode: null
+      }
+    },
+    computed: {
+      activeControllerName() {
+        if (this.activeControllerId === 'leader-id') return '👑 القائد';
+        const p = this.queue.find(x => x.id === this.activeControllerId);
+        if (this.user.id === this.activeControllerId) return this.user.name + ' (أنت)';
+        return p ? p.name : 'مستخدم آخر';
+      },
+      inQueue() {
+        return this.queue.some(p => p.id === this.user.id);
+      },
+      displayedRows() {
+        let rows = [0, 1, 2, 3, 4, 5, 6, 7];
+        return this.isFlipped ? rows.reverse() : rows;
+      },
+      displayedCols() {
+        let cols = [0, 1, 2, 3, 4, 5, 6, 7];
+        return this.isFlipped ? cols.reverse() : cols;
+      }
+    },
+    mounted() {
+      const urlParams = new URLSearchParams(window.location.search);
+      const rParam = urlParams.get('room');
+      if (rParam) this.roomId = rParam;
+
+      this.game = new Chess();
+      this.loadPuzzle();
+
+      this.gun = Gun(['https://gun-manchester.herokuapp.com/gun']);
+    },
+    methods: {
+      loginAs(role) {
+        if (!this.tempName.trim()) {
+          alert('الرجاء إدخال الاسم أولاً');
+          return;
+        }
+        this.user = { id: 'u-' + Math.floor(Math.random() * 1000000), name: this.tempName.trim(), role: role };
+        if (role === 'Leader') this.activeControllerId = 'leader-id';
+        this.isLoggedIn = true;
+        
+        this.roomNode = this.gun.get('chess_room_v2_' + this.roomId);
+        
+        // جلّب كل التحديثات المباشرة فوراً للقائد وللاعبين
+        this.roomNode.on((data) => {
+          if (!data) return;
+          if (data.activeControllerId !== undefined) {
+            this.activeControllerId = data.activeControllerId;
+          }
+          if (data.queueJson) {
+            try {
+              this.queue = JSON.parse(data.queueJson);
+            } catch(e) {}
+          }
+          if (data.fen && data.fen !== this.game.fen()) {
+            this.game.load(data.fen);
+            this.updateBoard();
+          }
+        });
+      },
+      syncState() {
+        if (!this.roomNode) return;
+        this.roomNode.put({
+          fen: this.game.fen(),
+          activeControllerId: this.activeControllerId,
+          queueJson: JSON.stringify(this.queue)
+        });
+      },
+      shareRoom() {
+        const cleanBaseUrl = window.location.href.split('?')[0];
+        const shareUrl = `${cleanBaseUrl}?room=${this.roomId}`;
+        const inviteText = `♟️ انضم إلي في غرفة تحدي الشطرنج!\n${shareUrl}`;
+        const whatsappUrl = `https://wa.me/?text=${encodeURIComponent(inviteText)}`;
+        window.open(whatsappUrl, '_blank');
+        this.showMsg("تم نسخ رابط الدعوة وفتح واتساب! 🔗", "success");
+      },
+      updateBoard() {
+        this.boardMatrix = this.game.board();
+      },
+      getPieceSymbol(piece) {
+        if (!piece) return '';
+        const symbols = { p: '♟', r: '♜', n: '♞', b: '♝', q: '♛', k: '♚' };
+        return symbols[piece.type] || '';
+      },
+      getPieceClass(piece) {
+        if (!piece) return '';
+        return piece.color === 'w' ? 'piece-w' : 'piece-b';
+      },
+      canPlayNow() {
+        return (this.user.role === 'Leader' && this.activeControllerId === 'leader-id') || 
+               (this.user.id === this.activeControllerId);
+      },
+      coordsToSquare(row, col) {
+        const files = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+        const ranks = ['8', '7', '6', '5', '4', '3', '2', '1'];
+        return files[col] + ranks[row];
+      },
+      handleSquareClick(row, col) {
+        if (!this.canPlayNow()) {
+          this.showMsg("ليس دورك للتحكم بالرقعة حالياً!", "error");
+          return;
+        }
+        const squareStr = this.coordsToSquare(row, col);
+        const piece = this.game.get(squareStr);
+
+        if (!this.selectedSquare) {
+          if (piece && piece.color === this.game.turn()) {
+            this.selectedSquare = { row, col, squareStr };
+            this.possibleMoves = this.game.moves({ square: squareStr, verbose: true }).map(m => m.to);
+          }
+        } else {
+          if (piece && piece.color === this.game.turn()) {
+            this.selectedSquare = { row, col, squareStr };
+            this.possibleMoves = this.game.moves({ square: squareStr, verbose: true }).map(m => m.to);
+          } else {
+            this.executeMove(this.selectedSquare.squareStr, squareStr);
+          }
+        }
+      },
+      executeMove(from, to) {
+        const moveResult = this.game.move({ from: from, to: to, promotion: 'q' });
+        if (moveResult) {
+          this.updateBoard();
+          this.syncState();
+          this.showMsg("تمت النقلة بنجاح", "success");
+        } else {
+          this.showMsg("نقلة غير قانونية!", "error");
+        }
+        this.selectedSquare = null;
+        this.possibleMoves = [];
+      },
+      isPossibleMove(row, col) {
+        const squareStr = this.coordsToSquare(row, col);
+        return this.possibleMoves.includes(squareStr);
+      },
+      loadPuzzle() {
+        let parts = this.pgnInput.trim().split(/\s+/);
+        parts[1] = this.startingTurn;
+        const formattedFen = parts.join(' ');
+        if (this.game.load(formattedFen)) {
+          this.initialFen = formattedFen;
+          this.updateBoard();
+          this.syncState();
+          this.showMsg("تم تحميل اللغز بنجاح", "success");
+        } else {
+          this.showMsg("صيغة FEN غير صالحة", "error");
+        }
+      },
+      flipBoard() { this.isFlipped = !this.isFlipped; },
+      resetBoard() {
+        if (!this.canPlayNow()) return;
+        this.game.load(this.initialFen);
+        this.updateBoard();
+        this.syncState();
+      },
+      requestTurn() {
+        if (!this.inQueue && this.activeControllerId !== this.user.id) {
+          this.queue.push({ id: this.user.id, name: this.user.name });
+          this.syncState();
+          this.showMsg("تم إضافتك لطابور الانتظار بنجاح", "success");
+        }
+      },
+      nextInQueue() {
+        if (this.queue.length > 0) {
+          const next = this.queue.shift();
+          this.activeControllerId = next.id;
+          this.syncState();
+          this.showMsg(`تم نقل التحكم إلى: ${next.name}`, "success");
+        } else {
+          this.showMsg("الطابور فارغ", "error");
+        }
+      },
+      evaluate(correct) {
+        if (correct) {
+          this.showMsg("🎉 إجابة صحيحة!", "success");
+        } else {
+          this.showMsg("❌ إجابة خاطئة، إعادة الرقعة.", "error");
+          this.game.load(this.initialFen);
+          this.updateBoard();
+        }
+        this.activeControllerId = 'leader-id';
+        this.syncState();
+      },
+      showMsg(text, type) {
+        this.msg = text;
+        this.msgType = type;
+        setTimeout(() => { this.msg = ''; }, 3000);
+      }
+    }
+  }).mount('#app');
+</script>
+
+</body>
+</html>
